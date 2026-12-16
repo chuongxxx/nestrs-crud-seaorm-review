@@ -1,0 +1,401 @@
+use std::sync::Arc;
+
+use crud::{
+    CrudActions, CrudOptions, CrudRequestInterceptor, MergedCrudOptions, ModelOptions, ParamOption,
+    QueryMap,
+};
+use crud_seaorm::{
+    CreateManyDto, CrudRequest, GetManyResult, JoinOption, SeaOrmCrudError, SeaOrmCrudMetadata,
+    SeaOrmCrudRelation, SeaOrmCrudService,
+};
+use sea_orm::{
+    ActiveValue::Set, ConnectOptions, ConnectionTrait, Database, DatabaseBackend, EntityTrait,
+    Schema, Value, entity::prelude::*,
+};
+use serde_json::{Value as JsonValue, json};
+
+mod record {
+    use super::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "crud_records")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i32,
+        pub tenant: i32,
+        #[sea_orm(unique)]
+        pub label: String,
+        pub qty: i32,
+        pub deleted_at: Option<i32>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(has_many = "super::child::Entity")]
+        Children,
+    }
+
+    impl Related<super::child::Entity> for Entity {
+        fn to() -> RelationDef {
+            Relation::Children.def()
+        }
+    }
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+mod child {
+    use super::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "crud_children")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i32,
+        pub record_id: i32,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::record::Entity",
+            from = "Column::RecordId",
+            to = "super::record::Column::Id"
+        )]
+        Record,
+    }
+
+    impl Related<super::record::Entity> for Entity {
+        fn to() -> RelationDef {
+            Relation::Record.def()
+        }
+    }
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+fn model(id: i32, tenant: i32, label: &str, qty: i32) -> record::ActiveModel {
+    record::ActiveModel {
+        id: Set(id),
+        tenant: Set(tenant),
+        label: Set(label.to_owned()),
+        qty: Set(qty),
+        ..Default::default()
+    }
+}
+
+fn request(
+    options: &MergedCrudOptions,
+    action: CrudActions,
+    id: Option<i32>,
+    query: &[(&str, &[&str])],
+    tenant: i32,
+) -> CrudRequest {
+    let query = query
+        .iter()
+        .map(|(key, values)| {
+            (
+                (*key).to_owned(),
+                values.iter().copied().map(str::to_owned).collect(),
+            )
+        })
+        .collect::<QueryMap>();
+    let params = id.map(|id| [("id".to_owned(), id.to_string())].into_iter().collect());
+    CrudRequestInterceptor::prepare(
+        &query,
+        params.as_ref(),
+        options,
+        action,
+        Some(&json!({ "tenant": tenant })),
+    )
+    .unwrap()
+    .into()
+}
+
+fn options() -> MergedCrudOptions {
+    let mut options: MergedCrudOptions = CrudOptions::new(ModelOptions::new("record")).into();
+    options
+        .params
+        .insert("id".to_owned(), ParamOption::primary_number("id"));
+    options.query.soft_delete = true;
+    options.query.max_limit = Some(2);
+    options.routes.delete_one_base.return_deleted = true;
+    options.auth.filter = Some(Arc::new(|user| Some(json!({ "tenant": user["tenant"] }))));
+    options.auth.persist = Some(Arc::new(|user| json!({ "tenant": user["tenant"] })));
+    options
+}
+
+async fn exercise(url: &str) {
+    let mut connection = ConnectOptions::new(url);
+    if url.starts_with("sqlite:") {
+        connection.max_connections(1);
+    }
+    let db = Database::connect(connection).await.unwrap();
+    let backend = db.get_database_backend();
+    let schema = Schema::new(backend);
+    db.execute(backend.build(&schema.create_table_from_entity(record::Entity)))
+        .await
+        .unwrap();
+    db.execute(backend.build(&schema.create_table_from_entity(child::Entity)))
+        .await
+        .unwrap();
+    let metadata = SeaOrmCrudMetadata::<record::Entity>::from_entity("record", backend)
+        .with_soft_delete(record::Column::DeletedAt, Value::Int(Some(1)))
+        .with_relation(
+            "children",
+            SeaOrmCrudRelation::new(
+                "children",
+                || record::Relation::Children.def(),
+                vec!["id".to_owned(), "record_id".to_owned()],
+                vec!["id".to_owned()],
+            ),
+        );
+    let service = Arc::new(SeaOrmCrudService::new(db, metadata));
+    let options = options();
+    let create = request(&options, CrudActions::CreateOne, None, &[], 10);
+    let one = request(&options, CrudActions::ReadOne, Some(1), &[], 10);
+    let scoped_out = request(&options, CrudActions::ReadOne, Some(1), &[], 20);
+    let alpha = service
+        .create_one(&create, model(1, 999, "Alpha", 4))
+        .await
+        .unwrap();
+    assert_eq!(alpha.tenant, 10);
+    assert!(matches!(
+        service.get_one(&scoped_out).await,
+        Err(SeaOrmCrudError::NotFound(_))
+    ));
+    assert!(matches!(
+        service.delete_one(&scoped_out).await,
+        Err(SeaOrmCrudError::NotFound(_))
+    ));
+    let bulk = CreateManyDto {
+        bulk: vec![model(2, 0, "beta", 9), model(3, 0, "Gamma", 2)],
+    };
+    assert_eq!(service.create_many(&create, bulk).await.unwrap().len(), 2);
+    let invalid = CreateManyDto {
+        bulk: vec![model(4, 0, "rolled back", 8), model(5, 0, "beta", 1)],
+    };
+    assert!(matches!(
+        service.create_many(&create, invalid).await,
+        Err(SeaOrmCrudError::Db(_))
+    ));
+    assert!(
+        record::Entity::find_by_id(4)
+            .one(service.db())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let find = request(
+        &options,
+        CrudActions::ReadAll,
+        None,
+        &[
+            ("filter", &["label||$eqL||ALPHA"]),
+            ("or", &["qty||$in||9"]),
+            ("sort", &["qty,DESC"]),
+            ("fields", &["label"]),
+            ("page", &["1"]),
+            ("limit", &["100"]),
+        ],
+        10,
+    );
+    let GetManyResult::Page(page) = service.get_many_json(&find).await.unwrap() else {
+        panic!("pagination expected");
+    };
+    assert_eq!(page.total, 2);
+    assert_eq!(
+        page.data,
+        vec![
+            json!({"id":2,"label":"beta"}),
+            json!({"id":1,"label":"Alpha"})
+        ]
+    );
+    let invalid_search = request(
+        &options,
+        CrudActions::ReadAll,
+        None,
+        &[("s", &[r#"{"qty":{"$madeUp":1}}"#])],
+        10,
+    );
+    assert!(matches!(
+        service.get_many(&invalid_search).await,
+        Err(SeaOrmCrudError::BadRequest(_))
+    ));
+    let invalid_type = json!({ "qty": "large" });
+    assert!(matches!(
+        service.create_active_model(invalid_type.as_object().unwrap()),
+        Err(SeaOrmCrudError::BadRequest(_))
+    ));
+
+    let updated = service
+        .update_one(
+            &one,
+            record::ActiveModel {
+                qty: Set(14),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.qty, 14);
+    let mut options_override = options.clone();
+    options_override
+        .routes
+        .update_one_base
+        .allow_params_override = true;
+    let req = request(&options_override, CrudActions::UpdateOne, Some(1), &[], 10);
+    assert!(matches!(
+        service
+            .update_one(
+                &req,
+                record::ActiveModel {
+                    id: Set(2),
+                    ..Default::default()
+                }
+            )
+            .await,
+        Err(SeaOrmCrudError::BadRequest(_))
+    ));
+    let replace = request(&options, CrudActions::ReplaceOne, Some(6), &[], 10);
+    let inserted = service
+        .replace_one(&replace, model(99, 0, "upserted", 6))
+        .await
+        .unwrap();
+    assert_eq!(inserted.id, 6);
+    assert_eq!(service.delete_one(&one).await.unwrap().unwrap().id, 1);
+    assert!(matches!(
+        service.get_one(&one).await,
+        Err(SeaOrmCrudError::NotFound(_))
+    ));
+    let included = request(
+        &options,
+        CrudActions::ReadOne,
+        Some(1),
+        &[("includeDeleted", &["1"])],
+        10,
+    );
+    assert_eq!(
+        service.get_one(&included).await.unwrap().deleted_at,
+        Some(1)
+    );
+    assert_eq!(service.recover_one(&one).await.unwrap().deleted_at, None);
+    let unmapped = request(&options, CrudActions::DeleteOne, None, &[], 10);
+    assert!(matches!(
+        service.delete_one(&unmapped).await,
+        Err(SeaOrmCrudError::BadRequest(_))
+    ));
+
+    child::Entity::insert_many([
+        child::ActiveModel {
+            id: Set(1),
+            record_id: Set(1),
+        },
+        child::ActiveModel {
+            id: Set(2),
+            record_id: Set(1),
+        },
+    ])
+    .exec(service.db())
+    .await
+    .unwrap();
+    let mut joined_options = options.clone();
+    joined_options.query.join.insert(
+        "children".to_owned(),
+        crud::JoinOption {
+            required: true,
+            ..Default::default()
+        },
+    );
+    let joined = request(
+        &joined_options,
+        CrudActions::ReadAll,
+        None,
+        &[("join", &["children"]), ("page", &["1"])],
+        10,
+    );
+    assert_eq!(
+        joined.options.query.join["children"],
+        JoinOption {
+            required: true,
+            ..Default::default()
+        }
+    );
+    let GetManyResult::Page(page) = service.get_many(&joined).await.unwrap() else {
+        panic!("pagination expected");
+    };
+    assert_eq!(page.total, 1);
+    assert_eq!(page.data.len(), 1);
+
+    let join_payload = request(
+        &joined_options,
+        CrudActions::ReadAll,
+        None,
+        &[
+            ("join", &["children||record_id"]),
+            ("fields", &["label"]),
+            ("page", &["1"]),
+        ],
+        10,
+    );
+    let GetManyResult::Page(page) = service.get_many_json(&join_payload).await.unwrap() else {
+        panic!("pagination expected");
+    };
+    assert_eq!(page.total, 1);
+    assert_eq!(
+        page.data,
+        vec![
+            json!({ "id":1, "label":"Alpha", "children":[{"id":1,"record_id":1},{"id":2,"record_id":1}] })
+        ]
+    );
+
+    let without_children = request(
+        &joined_options,
+        CrudActions::DeleteOne,
+        Some(2),
+        &[("join", &["children"])],
+        10,
+    );
+    assert!(matches!(
+        service.delete_one(&without_children).await,
+        Err(SeaOrmCrudError::NotFound(_))
+    ));
+
+    if backend != DatabaseBackend::Sqlite {
+        let mut tasks = tokio::task::JoinSet::new();
+        for id in 10..18 {
+            let service = Arc::clone(&service);
+            let create = create.clone();
+            tasks.spawn(async move {
+                service
+                    .create_one(&create, model(id, 0, &format!("parallel-{id}"), id))
+                    .await
+                    .unwrap()
+                    .id
+            });
+        }
+        let mut ids = Vec::new();
+        while let Some(id) = tasks.join_next().await {
+            ids.push(id.unwrap());
+        }
+        ids.sort_unstable();
+        assert_eq!(ids, (10..18).collect::<Vec<_>>());
+    }
+    let value: JsonValue = service.get_one_json(&one).await.unwrap();
+    assert_eq!(value["qty"], 14);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sqlite_crud() {
+    exercise("sqlite::memory:").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses the PostgreSQL instance started by scripts/Test-CrudDatabases.ps1"]
+async fn postgres_crud() {
+    exercise(&std::env::var("CRUD_TEST_POSTGRES").unwrap()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses the MySQL instance started by scripts/Test-CrudDatabases.ps1"]
+async fn mysql_crud() {
+    exercise(&std::env::var("CRUD_TEST_MYSQL").unwrap()).await;
+}
