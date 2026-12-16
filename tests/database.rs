@@ -25,6 +25,8 @@ mod record {
         #[sea_orm(unique)]
         pub label: String,
         pub qty: i32,
+        pub external_id: Option<i64>,
+        pub observed_at: Option<chrono::NaiveDateTime>,
         pub deleted_at: Option<i32>,
     }
 
@@ -277,6 +279,39 @@ async fn exercise(url: &str) {
         service.get_one(&included).await.unwrap().deleted_at,
         Some(1)
     );
+    // The template entities use a TypeORM @DeleteDateColumn even on routes
+    // with no query.softDelete option: the flag controls deletion behavior and
+    // public opt-in, not whether the default read includes tombstones.
+    let mut hard_delete_options = options.clone();
+    hard_delete_options.query.soft_delete = false;
+    let hidden_when_disabled = request(
+        &hard_delete_options,
+        CrudActions::ReadOne,
+        Some(1),
+        &[("includeDeleted", &["1"])],
+        10,
+    );
+    assert!(matches!(
+        service.get_one(&hidden_when_disabled).await,
+        Err(SeaOrmCrudError::NotFound(_))
+    ));
+    let list_active = request(&hard_delete_options, CrudActions::ReadAll, None, &[], 10);
+    let GetManyResult::Data(active) = service.get_many_json(&list_active).await.unwrap() else {
+        panic!("unpaginated data expected");
+    };
+    assert!(active.iter().all(|record| record["id"] != 1));
+    let hard_delete = request(
+        &hard_delete_options,
+        CrudActions::DeleteOne,
+        Some(1),
+        &[],
+        10,
+    );
+    assert!(matches!(
+        service.delete_one(&hard_delete).await,
+        Err(SeaOrmCrudError::NotFound(_))
+    ));
+
     assert_eq!(service.recover_one(&one).await.unwrap().deleted_at, None);
     let unmapped = request(&options, CrudActions::DeleteOne, None, &[], 10);
     assert!(matches!(
@@ -379,6 +414,43 @@ async fn exercise(url: &str) {
         ids.sort_unstable();
         assert_eq!(ids, (10..18).collect::<Vec<_>>());
     }
+    // Bind the large integer from its exact JSON string rather than converting
+    // it through a floating point number, and normalize the RFC3339 offset
+    // before binding to the timezone-free SQL column.
+    let dto = json!({
+        "id": 21,
+        "label": "boundary",
+        "qty": 1,
+        "external_id": "9223372036854775807",
+        "observed_at": "2026-12-16T18:35:12+07:00"
+    });
+    let inserted = service
+        .create_one(
+            &create,
+            service
+                .create_active_model(dto.as_object().unwrap())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(inserted.external_id, Some(i64::MAX));
+    let boundary = request(
+        &options,
+        CrudActions::ReadAll,
+        None,
+        &[(
+            "s",
+            &[
+                r#"{"external_id":{"$eq":"9223372036854775807"},"observed_at":{"$eq":"2026-12-16T11:35:12Z"}}"#,
+            ],
+        )],
+        10,
+    );
+    let GetManyResult::Data(found) = service.get_many(&boundary).await.unwrap() else {
+        panic!("unpaginated data expected");
+    };
+    assert_eq!(found, vec![inserted]);
+
     let value: JsonValue = service.get_one_json(&one).await.unwrap();
     assert_eq!(value["qty"], 14);
 }
@@ -389,13 +461,13 @@ async fn sqlite_crud() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "uses the PostgreSQL instance started by scripts/Test-CrudDatabases.ps1"]
+#[ignore = "requires an empty PostgreSQL test database via CRUD_TEST_POSTGRES"]
 async fn postgres_crud() {
     exercise(&std::env::var("CRUD_TEST_POSTGRES").unwrap()).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "uses the MySQL instance started by scripts/Test-CrudDatabases.ps1"]
+#[ignore = "requires an empty MySQL test database via CRUD_TEST_MYSQL"]
 async fn mysql_crud() {
     exercise(&std::env::var("CRUD_TEST_MYSQL").unwrap()).await;
 }

@@ -1,0 +1,76 @@
+name: SeaORM database integration
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Run crate and SQLite tests
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal
+          cargo +1.90.0 test --locked
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      db:
+        image: postgres:17
+        env:
+          POSTGRES_DB: crud_fixture
+          POSTGRES_USER: crud_fixture
+          POSTGRES_PASSWORD: local_fixture_only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd="pg_isready -U crud_fixture -d crud_fixture"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Run PostgreSQL tests
+        env:
+          CRUD_TEST_POSTGRES: "postgres://crud_fixture:local_fixture_only@127.0.0.1:${{ job.services.db.ports['5432'] }}/crud_fixture"
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal
+          cargo +1.90.0 test --locked --test database postgres_crud -- --ignored --exact
+  mysql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      db:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: crud_fixture
+          MYSQL_USER: crud_fixture
+          MYSQL_PASSWORD: local_fixture_only
+          MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysql -h 127.0.0.1 -u crud_fixture -plocal_fixture_only crud_fixture -e 'SELECT 1'"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Run Oracle MySQL tests
+        env:
+          CRUD_TEST_MYSQL: "mysql://crud_fixture:local_fixture_only@127.0.0.1:${{ job.services.db.ports['3306'] }}/crud_fixture"
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal
+          cargo +1.90.0 test --locked --test database mysql_crud -- --ignored --exact
