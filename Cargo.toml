@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "nestrs-crud-seaorm"
-version = "0.2.0"
+version = "0.2.1"
 build = false
 exclude = [
     "target/",
@@ -46,11 +46,11 @@ version = "0.4"
 default-features = false
 
 [dependencies.crud]
-version = "0.2.0"
+version = "0.2.1"
 package = "nestrs-crud"
 
 [dependencies.crud-request]
-version = "0.2.0"
+version = "0.2.1"
 package = "nestrs-crud-request"
 
 [dependencies.indexmap]
