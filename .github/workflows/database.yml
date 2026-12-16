@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
       - name: Run PostgreSQL tests
         env:
-          CRUD_TEST_POSTGRES: 'postgres://crud_fixture:local_fixture_only@127.0.0.1:${{ job.services.db.ports[5432] }}/crud_fixture'
+          CRUD_TEST_POSTGRES: "postgres://crud_fixture:local_fixture_only@127.0.0.1:${{ job.services.db.ports['5432'] }}/crud_fixture"
         run: |
           rustup toolchain install 1.90.0 --profile minimal
           cargo +1.90.0 test --locked --test database postgres_crud -- --ignored --exact
@@ -71,7 +71,7 @@ jobs:
           persist-credentials: false
       - name: Run Oracle MySQL tests
         env:
-          CRUD_TEST_MYSQL: 'mysql://crud_fixture:local_fixture_only@127.0.0.1:${{ job.services.db.ports[3306] }}/crud_fixture'
+          CRUD_TEST_MYSQL: "mysql://crud_fixture:local_fixture_only@127.0.0.1:${{ job.services.db.ports['3306'] }}/crud_fixture"
         run: |
           rustup toolchain install 1.90.0 --profile minimal
           cargo +1.90.0 test --locked --test database mysql_crud -- --ignored --exact

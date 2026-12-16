@@ -7,7 +7,7 @@
 #
 # If you are reading this file be aware that the original Cargo.toml
 # will likely look very different (and much more reasonable).
-# See Cargo.toml.orig for the original contents.
+# See recovered-Cargo.toml.orig for the original workspace manifest.
 
 [package]
 edition = "2024"
@@ -27,11 +27,11 @@ autoexamples = false
 autotests = false
 autobenches = false
 description = "Rust port of the NestJS CRUD service backed by SeaORM."
-homepage = "https://github.com/nestrust/nest"
-documentation = "https://github.com/nestrust/nest/tree/main/crud-seaorm"
+homepage = "https://github.com/nestrust/nestrs-crud-seaorm"
+documentation = "https://docs.rs/nestrs-crud-seaorm"
 readme = "README.md"
 license = "MIT"
-repository = "https://github.com/nestrust/nest"
+repository = "https://github.com/nestrust/nestrs-crud-seaorm"
 
 [lib]
 name = "crud_seaorm"
