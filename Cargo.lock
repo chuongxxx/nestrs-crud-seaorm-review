@@ -922,9 +922,9 @@ dependencies = [
 
 [[package]]
 name = "nestrs-crud"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52897d86058c013b0d272079e7fab55507bdfc4dac802a55b41a615803fc7c98"
+checksum = "a109064935ff294ad545951bd51c9c1d8c074f75a03ee91d81b88cab957922e3"
 dependencies = [
  "indexmap",
  "nestrs-crud-macros",
@@ -937,9 +937,9 @@ dependencies = [
 
 [[package]]
 name = "nestrs-crud-macros"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a6523b858aada78cc9d4599e45a942d613fc602f97f5d97cc45f710afa15a73"
+checksum = "361c2d83d3c9c26251a524ac1ad20991872dc306d8c7daf89d2fff4a300ced51"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -948,10 +948,11 @@ dependencies = [
 
 [[package]]
 name = "nestrs-crud-request"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4d93777e3c1a48f3a91d4ec6a5e8f4eaf7f5fa5e39d695350780cb3526325be"
+checksum = "b67fc62e34d218be3ad58aa00e52513fd667c23c3078a56b25b1adf868287293"
 dependencies = [
+ "chrono",
  "indexmap",
  "serde",
  "serde_json",
@@ -960,7 +961,7 @@ dependencies = [
 
 [[package]]
 name = "nestrs-crud-seaorm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "indexmap",
