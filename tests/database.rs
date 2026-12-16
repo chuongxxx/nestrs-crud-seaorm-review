@@ -279,6 +279,39 @@ async fn exercise(url: &str) {
         service.get_one(&included).await.unwrap().deleted_at,
         Some(1)
     );
+    // The template entities use a TypeORM @DeleteDateColumn even on routes
+    // with no query.softDelete option: the flag controls deletion behavior and
+    // public opt-in, not whether the default read includes tombstones.
+    let mut hard_delete_options = options.clone();
+    hard_delete_options.query.soft_delete = false;
+    let hidden_when_disabled = request(
+        &hard_delete_options,
+        CrudActions::ReadOne,
+        Some(1),
+        &[("includeDeleted", &["1"])],
+        10,
+    );
+    assert!(matches!(
+        service.get_one(&hidden_when_disabled).await,
+        Err(SeaOrmCrudError::NotFound(_))
+    ));
+    let list_active = request(&hard_delete_options, CrudActions::ReadAll, None, &[], 10);
+    let GetManyResult::Data(active) = service.get_many_json(&list_active).await.unwrap() else {
+        panic!("unpaginated data expected");
+    };
+    assert!(active.iter().all(|record| record["id"] != 1));
+    let hard_delete = request(
+        &hard_delete_options,
+        CrudActions::DeleteOne,
+        Some(1),
+        &[],
+        10,
+    );
+    assert!(matches!(
+        service.delete_one(&hard_delete).await,
+        Err(SeaOrmCrudError::NotFound(_))
+    ));
+
     assert_eq!(service.recover_one(&one).await.unwrap().deleted_at, None);
     let unmapped = request(&options, CrudActions::DeleteOne, None, &[], 10);
     assert!(matches!(

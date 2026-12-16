@@ -15,6 +15,9 @@ available through application composition with SeaORM.
 Bulk inserts are transactional. PostgreSQL and MySQL lock the scoped row during
 updates, replacements, deletion, and recovery. The service uses SeaORM's async
 connection pool across Tokio tasks.
+Configure a nullable deletion column with `with_soft_delete` to exclude
+tombstones by default. Turn on `query.soft_delete` on a route to use the
+configured marker instead of hard deletion and accept `includeDeleted=1`.
 
 ## Database integration tests
 

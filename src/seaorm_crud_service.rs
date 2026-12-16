@@ -1027,11 +1027,21 @@ where
             has_condition = true;
         }
 
-        if options.query.soft_delete && !with_deleted && parsed.includeDeleted.unwrap_or(0.0) != 1.0
-        {
-            let (column, _) = self.soft_delete_config()?;
-            condition = condition.add(column.is_null());
-            has_condition = true;
+        // A configured tombstone column hides deleted rows by default, as
+        // TypeORM does for @DeleteDateColumn. The route option controls soft
+        // writes and whether clients can opt in, not default visibility.
+        let include_deleted =
+            with_deleted || (options.query.soft_delete && parsed.includeDeleted == Some(1.0));
+        if !include_deleted {
+            let column = if options.query.soft_delete {
+                Some(self.soft_delete_config()?.0)
+            } else {
+                self.metadata.soft_delete_column
+            };
+            if let Some(column) = column {
+                condition = condition.add(column.is_null());
+                has_condition = true;
+            }
         }
 
         Ok(has_condition.then_some(condition))
