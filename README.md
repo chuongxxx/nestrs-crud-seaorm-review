@@ -16,5 +16,24 @@ Bulk inserts are transactional. PostgreSQL and MySQL lock the scoped row during
 updates, replacements, deletion, and recovery. The service uses SeaORM's async
 connection pool across Tokio tasks.
 
-Run the SQLite, PostgreSQL, MySQL, and MongoDB suites from the root with
-`./scripts/Test-CrudDatabases.ps1`.
+## Database integration tests
+
+Run the crate tests and the in-memory SQLite fixture:
+
+```sh
+cargo test --locked
+```
+
+The PostgreSQL and MySQL fixtures create tables and insert sample data. Use a
+fresh, disposable database for each run, never an existing application database:
+
+```sh
+CRUD_TEST_POSTGRES='postgres://user:password@127.0.0.1:5432/crud_fixture' \
+  cargo test --locked --test database postgres_crud -- --ignored --exact
+
+CRUD_TEST_MYSQL='mysql://user:password@127.0.0.1:3306/crud_fixture' \
+  cargo test --locked --test database mysql_crud -- --ignored --exact
+```
+
+GitHub Actions runs all three suites against SQLite, PostgreSQL 17, and Oracle
+MySQL 8.4. MongoDB is not a SeaORM backend and is not supported by this crate.

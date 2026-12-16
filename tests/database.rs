@@ -389,13 +389,13 @@ async fn sqlite_crud() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "uses the PostgreSQL instance started by scripts/Test-CrudDatabases.ps1"]
+#[ignore = "requires an empty PostgreSQL test database via CRUD_TEST_POSTGRES"]
 async fn postgres_crud() {
     exercise(&std::env::var("CRUD_TEST_POSTGRES").unwrap()).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "uses the MySQL instance started by scripts/Test-CrudDatabases.ps1"]
+#[ignore = "requires an empty MySQL test database via CRUD_TEST_MYSQL"]
 async fn mysql_crud() {
     exercise(&std::env::var("CRUD_TEST_MYSQL").unwrap()).await;
 }
