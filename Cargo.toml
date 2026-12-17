@@ -33,6 +33,9 @@ readme = "README.md"
 license = "MIT"
 repository = "https://github.com/nestrust/nestrs-crud-seaorm"
 
+[features]
+native-http = ["crud/native-http"]
+
 [lib]
 name = "crud_seaorm"
 path = "src/lib.rs"
@@ -46,7 +49,7 @@ version = "0.4"
 default-features = false
 
 [dependencies.crud]
-version = "0.2.1"
+version = "0.2.4"
 package = "nestrs-crud"
 
 [dependencies.crud-request]

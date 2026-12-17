@@ -16,7 +16,7 @@ use serde_json::{Value as JsonValue, json};
 
 mod record {
     use super::*;
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, serde::Serialize)]
     #[sea_orm(table_name = "crud_records")]
     pub struct Model {
         #[sea_orm(primary_key, auto_increment = false)]
@@ -470,4 +470,50 @@ async fn postgres_crud() {
 #[ignore = "requires an empty MySQL test database via CRUD_TEST_MYSQL"]
 async fn mysql_crud() {
     exercise(&std::env::var("CRUD_TEST_MYSQL").unwrap()).await;
+}
+
+#[cfg(feature = "native-http")]
+#[tokio::test]
+async fn native_crud_service_dispatch_preserves_tenant_and_projection() {
+    use crud::NativeCrudService;
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let backend = db.get_database_backend();
+    db.execute(backend.build(&Schema::new(backend).create_table_from_entity(record::Entity)))
+        .await.unwrap();
+    let service = SeaOrmCrudService::new(db,
+        SeaOrmCrudMetadata::<record::Entity>::from_entity("record", backend)
+            .with_soft_delete(record::Column::DeletedAt, Value::Int(Some(1))));
+    let mut options = options();
+    options.query.exclude = Some(vec!["external_id".into()]);
+    let prepare = |action, id: Option<&str>, tenant| {
+        let params = id.map(|id| [("id".to_owned(), id.to_owned())].into_iter().collect());
+        CrudRequestInterceptor::prepare(&QueryMap::new(), params.as_ref(), &options,
+            action, Some(&json!({"tenant":tenant}))).unwrap()
+    };
+    let created = NativeCrudService::create_one(&service,
+        prepare(CrudActions::CreateOne, None, 10),
+        json!({"id":1,"tenant":999,"label":"native","qty":1,"external_id":42}))
+        .await.unwrap();
+    assert_eq!(created["tenant"], 10);
+    assert!(created.get("external_id").is_none());
+    let denied = NativeCrudService::get_one(&service,
+        prepare(CrudActions::ReadOne, Some("1"), 20)).await.unwrap_err();
+    assert_eq!(denied.status, 404);
+    let updated = NativeCrudService::update_one(&service,
+        prepare(CrudActions::UpdateOne, Some("1"), 10), json!({"qty":2}))
+        .await.unwrap();
+    assert_eq!(updated["qty"], 2);
+    assert_eq!(updated["label"], "native");
+    let listed = NativeCrudService::get_many(&service,
+        prepare(CrudActions::ReadAll, None, 10)).await.unwrap();
+    assert_eq!(listed[0]["id"], 1);
+    assert!(listed[0].get("external_id").is_none());
+    let deleted = NativeCrudService::delete_one(&service,
+        prepare(CrudActions::DeleteOne, Some("1"), 10)).await.unwrap();
+    assert_eq!(deleted["id"], 1);
+    let recovered = NativeCrudService::recover_one(&service,
+        prepare(CrudActions::RecoverOne, Some("1"), 10)).await.unwrap();
+    assert_eq!(recovered, JsonValue::Null);
+    assert_eq!(NativeCrudService::get_one(&service,
+        prepare(CrudActions::ReadOne, Some("1"), 10)).await.unwrap()["id"], 1);
 }

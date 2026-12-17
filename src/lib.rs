@@ -6,6 +6,8 @@
 mod column_value;
 pub mod index;
 mod request;
+#[cfg(feature = "native-http")]
+mod native_service;
 pub mod seaorm_crud_service;
 
 pub use index::*;
