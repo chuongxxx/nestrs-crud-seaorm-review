@@ -476,7 +476,9 @@ async fn mysql_crud() {
 #[tokio::test]
 async fn native_crud_service_dispatch_preserves_tenant_and_projection() {
     use crud::NativeCrudService;
-    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let mut connection = ConnectOptions::new("sqlite::memory:");
+    connection.max_connections(1);
+    let db = Database::connect(connection).await.unwrap();
     let backend = db.get_database_backend();
     db.execute(backend.build(&Schema::new(backend).create_table_from_entity(record::Entity)))
         .await.unwrap();
