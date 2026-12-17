@@ -18,7 +18,8 @@ jobs:
       - name: Run crate and SQLite tests
         run: |
           rustup toolchain install 1.90.0 --profile minimal
-          cargo +1.90.0 test --locked
+          cargo +1.90.0 test --locked --all-targets
+          cargo +1.90.0 test --locked --all-targets --features native-http
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 20
