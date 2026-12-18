@@ -338,24 +338,25 @@ where
     pub skip: Option<u64>,
 }
 
-pub struct SeaOrmCrudService<E>
+pub struct SeaOrmCrudService<E, C = DatabaseConnection>
 where
     E: EntityTrait,
 {
-    db: DatabaseConnection,
+    db: C,
     metadata: SeaOrmCrudMetadata<E>,
     sql_injection_regex: Vec<Regex>,
 }
 
-impl<E> SeaOrmCrudService<E>
+impl<E, C> SeaOrmCrudService<E, C>
 where
+    C: ConnectionTrait + TransactionTrait,
     E: EntityTrait,
     E::Model: Clone + IntoActiveModel<E::ActiveModel> + ModelTrait<Entity = E> + Send + Sync,
     E::ActiveModel: ActiveModelTrait<Entity = E> + Clone + Send + TryIntoModel<E::Model>,
     E::Column: ColumnTrait + Clone + Send + Sync + 'static,
     E::PrimaryKey: PrimaryKeyToColumn<Column = E::Column> + Iterable,
 {
-    pub fn new(db: DatabaseConnection, metadata: SeaOrmCrudMetadata<E>) -> Self {
+    pub fn new(db: C, metadata: SeaOrmCrudMetadata<E>) -> Self {
         Self {
             db,
             metadata,
@@ -370,7 +371,7 @@ where
         }
     }
 
-    pub fn db(&self) -> &DatabaseConnection {
+    pub fn db(&self) -> &C {
         &self.db
     }
 
@@ -437,6 +438,30 @@ where
     pub async fn delete_by_condition(&self, condition: Condition) -> SeaOrmCrudResult<bool> {
         let result = E::delete_many().filter(condition).exec(&self.db).await?;
         Ok(result.rows_affected > 0)
+    }
+
+    /// Set the configured deletion marker without removing matching rows.
+    pub async fn soft_delete(&self, condition: Condition) -> SeaOrmCrudResult<bool> {
+        let (column, marker) = self.soft_delete_config()?;
+        let mut patch = E::ActiveModel::default();
+        Self::set_column(&mut patch, column, marker)?;
+        self.update_by_condition(Condition::all().add(condition).add(column.is_null()), patch).await
+    }
+
+    /// Each model contributes an AND group of all of its primary key columns.
+    pub async fn soft_remove(&self, models: &[E::Model]) -> SeaOrmCrudResult<bool> {
+        if models.is_empty() || self.metadata.primary_columns.is_empty() {
+            return Ok(false);
+        }
+        let mut condition = Condition::any();
+        for model in models {
+            let mut key = Condition::all();
+            for primary in &self.metadata.primary_columns {
+                key = key.add(ColumnTrait::eq(&primary.column, model.get(primary.column)));
+            }
+            condition = condition.add(key);
+        }
+        self.soft_delete(condition).await
     }
 
     pub async fn get_many(&self, req: &CrudRequest) -> SeaOrmCrudResult<GetManyResult<E::Model>> {
@@ -1718,5 +1743,90 @@ fn lower_sea_value(value: Value) -> Value {
     match value {
         Value::String(Some(value)) => Value::String(Some(Box::new(value.to_lowercase()))),
         other => other,
+    }
+}
+
+/// Repository selection for domain adapters. Reads use the optional replica.
+/// A transaction binds both paths to the same connection until commit or rollback.
+pub struct BaseCrudService<E: EntityTrait, C = DatabaseConnection> {
+    write: SeaOrmCrudService<E, C>,
+    read: Option<SeaOrmCrudService<E, C>>,
+}
+
+impl<E, C> BaseCrudService<E, C>
+where
+    C: ConnectionTrait + TransactionTrait,
+    E: EntityTrait,
+    E::Model: Clone + IntoActiveModel<E::ActiveModel> + ModelTrait<Entity = E> + Send + Sync,
+    E::ActiveModel: ActiveModelTrait<Entity = E> + Clone + Send + TryIntoModel<E::Model>,
+    E::Column: ColumnTrait + Clone + Send + Sync + 'static,
+    E::PrimaryKey: PrimaryKeyToColumn<Column = E::Column> + Iterable,
+{
+    pub fn new(db: C, metadata: SeaOrmCrudMetadata<E>) -> Self {
+        Self { write: SeaOrmCrudService::new(db, metadata), read: None }
+    }
+
+    pub fn get_repo(&self) -> &SeaOrmCrudService<E, C> {
+        &self.write
+    }
+
+    pub fn get_read_repo(&self) -> &SeaOrmCrudService<E, C> {
+        self.read.as_ref().unwrap_or(&self.write)
+    }
+
+    pub async fn get_many(&self, req: &CrudRequest) -> SeaOrmCrudResult<GetManyResult<E::Model>> {
+        self.get_read_repo().get_many(req).await
+    }
+
+    pub async fn get_one(&self, req: &CrudRequest) -> SeaOrmCrudResult<E::Model> {
+        self.get_read_repo().get_one(req).await
+    }
+
+    pub async fn base_create_one(&self, dto: E::ActiveModel) -> SeaOrmCrudResult<E::Model> {
+        self.write.base_create_one(dto).await
+    }
+
+    pub async fn base_create_many(&self, bulk: Vec<E::ActiveModel>) -> SeaOrmCrudResult<Vec<E::Model>> {
+        self.write.base_create_many(bulk).await
+    }
+
+    pub async fn update_by(&self, condition: Condition, dto: E::ActiveModel) -> SeaOrmCrudResult<bool> {
+        self.write.update_by_condition(condition, dto).await
+    }
+
+    pub async fn delete_by(&self, condition: Condition) -> SeaOrmCrudResult<bool> {
+        self.write.delete_by_condition(condition).await
+    }
+
+    pub async fn soft_delete(&self, condition: Condition) -> SeaOrmCrudResult<bool> {
+        self.write.soft_delete(condition).await
+    }
+
+    pub async fn soft_remove(&self, models: &[E::Model]) -> SeaOrmCrudResult<bool> {
+        self.write.soft_remove(models).await
+    }
+}
+
+impl<E> BaseCrudService<E>
+where
+    E: EntityTrait,
+    E::Model: Clone + IntoActiveModel<E::ActiveModel> + ModelTrait<Entity = E> + Send + Sync,
+    E::ActiveModel: ActiveModelTrait<Entity = E> + Clone + Send + TryIntoModel<E::Model>,
+    E::Column: ColumnTrait + Clone + Send + Sync + 'static,
+    E::PrimaryKey: PrimaryKeyToColumn<Column = E::Column> + Iterable,
+{
+    pub fn with_read_connection(mut self, read: DatabaseConnection) -> Self {
+        self.read = Some(SeaOrmCrudService::new(read, self.write.metadata.clone()));
+        self
+    }
+
+    pub fn with_transaction(&self, tx: DatabaseTransaction) -> BaseCrudService<E, DatabaseTransaction> {
+        BaseCrudService::new(tx, self.write.metadata.clone())
+    }
+}
+
+impl<E: EntityTrait> BaseCrudService<E, DatabaseTransaction> {
+    pub fn into_transaction(self) -> DatabaseTransaction {
+        self.write.db
     }
 }
