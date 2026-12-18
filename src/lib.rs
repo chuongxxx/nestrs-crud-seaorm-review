@@ -11,3 +11,5 @@ mod native_service;
 pub mod seaorm_crud_service;
 
 pub use index::*;
+
+pub use seaorm_crud_service::BaseCrudService;
