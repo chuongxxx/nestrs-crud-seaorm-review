@@ -482,7 +482,7 @@ async fn native_crud_service_dispatch_preserves_tenant_and_projection() {
     let backend = db.get_database_backend();
     db.execute(backend.build(&Schema::new(backend).create_table_from_entity(record::Entity)))
         .await.unwrap();
-    let service = SeaOrmCrudService::new(db,
+    let service = crud_seaorm::BaseCrudService::new(db,
         SeaOrmCrudMetadata::<record::Entity>::from_entity("record", backend)
             .with_soft_delete(record::Column::DeletedAt, Value::Int(Some(1))));
     let mut options = options();
@@ -518,4 +518,31 @@ async fn native_crud_service_dispatch_preserves_tenant_and_projection() {
     assert_eq!(recovered, JsonValue::Null);
     assert_eq!(NativeCrudService::get_one(&service,
         prepare(CrudActions::ReadOne, Some("1"), 10)).await.unwrap()["id"], 1);
+}
+
+#[tokio::test]
+async fn base_service_routes_reads_and_rolls_back_both_paths() {
+    use sea_orm::{Condition, TransactionTrait};
+    async fn database() -> sea_orm::DatabaseConnection {
+        let mut options = ConnectOptions::new("sqlite::memory:");
+        options.max_connections(1);
+        let db = Database::connect(options).await.unwrap();
+        let backend = db.get_database_backend();
+        db.execute(backend.build(&Schema::new(backend).create_table_from_entity(record::Entity)))
+            .await.unwrap();
+        db
+    }
+    let base = crud_seaorm::BaseCrudService::new(database().await,
+        SeaOrmCrudMetadata::<record::Entity>::from_entity("record", DatabaseBackend::Sqlite)
+            .with_soft_delete(record::Column::DeletedAt, Value::Int(Some(1))));
+    let row = base.base_create_one(model(1, 10, "one", 1)).await.unwrap();
+    assert_eq!(base.get_read_repo().find_all().await.unwrap().len(), 1);
+    let base = base.with_read_connection(database().await);
+    assert!(base.get_read_repo().find_all().await.unwrap().is_empty());
+    let tx = base.with_transaction(base.get_repo().db().begin().await.unwrap());
+    assert!(tx.soft_remove(&[row]).await.unwrap());
+    assert_eq!(tx.get_read_repo().find_all().await.unwrap()[0].deleted_at, Some(1));
+    assert!(!tx.soft_delete(Condition::all().add(record::Column::Id.eq(1))).await.unwrap());
+    tx.into_transaction().rollback().await.unwrap();
+    assert_eq!(base.get_repo().find_all().await.unwrap()[0].deleted_at, None);
 }
