@@ -15,4 +15,4 @@ pub use index::*;
 pub use seaorm_crud_service::BaseCrudService;
 
 mod postgres_search;
-pub use postgres_search::push_postgres_filter;
+pub use postgres_search::{PostgresFilterOptions, push_postgres_filter, push_postgres_filter_with};

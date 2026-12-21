@@ -12,13 +12,46 @@ pub fn push_postgres_filter(
     condition: &serde_json::Value,
     field: impl Fn(&str) -> Option<(&'static str, &'static str)>,
 ) -> Result<(), &'static str> {
-    sql_filter(query, condition, &field, 0)
+    push_postgres_filter_with(query, condition, field, PostgresFilterOptions::default())
+}
+
+/// SQL alias and allowed operators for a resource. Supply only a static,
+/// trusted table alias. Defaults retain the original operator set.
+#[derive(Debug, Clone, Copy)]
+pub struct PostgresFilterOptions {
+    pub alias: Option<&'static str>,
+    pub starts: bool,
+    pub ends: bool,
+    pub not_in: bool,
+}
+
+impl Default for PostgresFilterOptions {
+    fn default() -> Self {
+        Self {
+            alias: None,
+            starts: false,
+            ends: false,
+            not_in: true,
+        }
+    }
+}
+
+/// Apply resource-specific options to a whitelisted projection.
+/// Discard the builder on error.
+pub fn push_postgres_filter_with(
+    query: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>,
+    condition: &serde_json::Value,
+    field: impl Fn(&str) -> Option<(&'static str, &'static str)>,
+    options: PostgresFilterOptions,
+) -> Result<(), &'static str> {
+    sql_filter(query, condition, &field, options, 0)
 }
 
 fn sql_filter(
     query: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>,
     condition: &serde_json::Value,
     field: &impl Fn(&str) -> Option<(&'static str, &'static str)>,
+    options: PostgresFilterOptions,
     depth: u8,
 ) -> Result<(), &'static str> {
     if depth >= 12 {
@@ -33,7 +66,7 @@ fn sql_filter(
             query.push(if key == "$and" { "(true" } else { "(false" });
             for child in group {
                 query.push(if key == "$and" { " AND " } else { " OR " });
-                sql_filter(query, child, field, depth + 1)?;
+                sql_filter(query, child, field, options, depth + 1)?;
             }
             query.push(")");
             continue;
@@ -43,11 +76,11 @@ fn sql_filter(
             query.push("(true");
             for (operator, operand) in operators {
                 query.push(" AND ");
-                compare_sql_filter(query, column, cast, operator, operand)?;
+                compare_sql_filter(query, options, column, cast, operator, operand)?;
             }
             query.push(")");
         } else {
-            compare_sql_filter(query, column, cast, "$eq", value)?;
+            compare_sql_filter(query, options, column, cast, "$eq", value)?;
         }
     }
     query.push(")");
@@ -56,11 +89,15 @@ fn sql_filter(
 
 fn compare_sql_filter(
     query: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>,
+    options: PostgresFilterOptions,
     column: &'static str,
     cast: &'static str,
     operator: &str,
     value: &serde_json::Value,
 ) -> Result<(), &'static str> {
+    if let Some(alias) = options.alias {
+        query.push(alias).push(".");
+    }
     query.push(column);
     match operator {
         "$eq" if value.is_null() => {
@@ -90,19 +127,26 @@ fn compare_sql_filter(
                 .push("::text::")
                 .push(cast);
         }
-        "$cont" | "$contL" => {
+        "$starts" if !options.starts => return Err("Unsupported search operator"),
+        "$ends" if !options.ends => return Err("Unsupported search operator"),
+        "$notin" if !options.not_in => return Err("Unsupported search operator"),
+        "$cont" | "$contL" | "$starts" | "$ends" => {
             let value = value.as_str().ok_or("Expected search text")?;
             let value = value
                 .replace('\\', "\\\\")
                 .replace('%', "\\%")
                 .replace('_', "\\_");
             query
-                .push(if operator == "$cont" {
+                .push(if operator != "$contL" {
                     "::text LIKE "
                 } else {
                     "::text ILIKE "
                 })
-                .push_bind(format!("%{value}%"));
+                .push_bind(match operator {
+                    "$starts" => format!("{value}%"),
+                    "$ends" => format!("%{value}"),
+                    _ => format!("%{value}%"),
+                });
         }
         "$in" | "$notin" => {
             let values = value
@@ -185,5 +229,31 @@ mod tests {
         ] {
             assert!(push_postgres_filter(&mut QueryBuilder::new(""), &bad, allowed).is_err());
         }
+    }
+
+    #[test]
+    fn projection_options_preserve_operator_restrictions() {
+        let field = |_: &str| Some(("name", "text"));
+        let mut sql = QueryBuilder::<Postgres>::new("");
+        let condition = json!({"name":{"$starts":"foo","$ends":"bar"}});
+        let options = PostgresFilterOptions {
+            alias: Some("p"),
+            starts: true,
+            ends: true,
+            not_in: false,
+        };
+        push_postgres_filter_with(&mut sql, &condition, field, options).unwrap();
+        assert!(sql.sql().contains("p.name::text LIKE $1"));
+        assert!(sql.sql().contains("p.name::text LIKE $2"));
+        assert!(push_postgres_filter(&mut QueryBuilder::new(""), &condition, field).is_err());
+        assert!(
+            push_postgres_filter_with(
+                &mut QueryBuilder::new(""),
+                &json!({"name":{"$notin":["foo"]}}),
+                field,
+                options
+            )
+            .is_err()
+        );
     }
 }
