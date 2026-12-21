@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "nestrs-crud-seaorm"
-version = "0.2.4"
+version = "0.2.5"
 build = false
 exclude = [
     "target/",
