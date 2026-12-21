@@ -13,3 +13,6 @@ pub mod seaorm_crud_service;
 pub use index::*;
 
 pub use seaorm_crud_service::BaseCrudService;
+
+mod postgres_search;
+pub use postgres_search::push_postgres_filter;
