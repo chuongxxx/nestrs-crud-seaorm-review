@@ -73,3 +73,12 @@ connection and transaction. `update_by_returning` returns all affected
 models from a single write statement. It rejects backends that do not
 support RETURNING before executing a write. These APIs accept trusted
 application conditions, not raw client filters.
+
+### Injected repository
+
+Enable `native-http`, import `SeaModule::forFeature::<Entity>(None)` in the
+provider's owning module and inject `#[InjectRepository(Entity)] rows:
+Arc<nest_sea::Repository<Entity>>`. Construct the base service once with
+`BaseCrudService::from_repository(&rows)`. Use `.into_http()` for
+`NativeCrudService<HttpError>`. For custom aliases or soft-delete metadata
+use `BaseCrudService::new` with explicit metadata before conversion.

@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "nestrs-crud-seaorm"
-version = "0.2.7"
+version = "0.2.8"
 build = false
 exclude = [
     "target/",
@@ -34,7 +34,12 @@ license = "MIT"
 repository = "https://github.com/nestrust/nestrs-crud-seaorm"
 
 [features]
-native-http = ["crud/native-http"]
+native-http = ["crud/native-http", "dep:nest-sea"]
+
+[dependencies.nest-sea]
+package = "nestrs-sea"
+version = "0.2.2"
+optional = true
 
 [lib]
 name = "crud_seaorm"
@@ -49,7 +54,7 @@ version = "0.4"
 default-features = false
 
 [dependencies.crud]
-version = "0.2.9"
+version = "0.2.14"
 package = "nestrs-crud"
 
 [dependencies.crud-request]

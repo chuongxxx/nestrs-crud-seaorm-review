@@ -1889,6 +1889,24 @@ where
     E::Column: ColumnTrait + Clone + Send + Sync + 'static,
     E::PrimaryKey: PrimaryKeyToColumn<Column = E::Column> + Iterable,
 {
+    /// Initialize the base service from the same connection supplied by
+    /// SeaModule::forFeature and InjectRepository, including named connections.
+    #[cfg(feature = "native-http")]
+    pub fn from_repository(rows: &nest_sea::Repository<E>) -> Self {
+        let db = rows.connection();
+        let metadata = SeaOrmCrudMetadata::from_entity(E::default().table_name(), db.get_database_backend());
+        Self::new(db.clone(), metadata)
+    }
+
+    /// Preserve this service's read policy and expose Nest HTTP errors.
+    #[cfg(feature = "native-http")]
+    pub fn into_http(self) -> crud::HttpCrudService<Self>
+    where
+        Self: crud::NativeCrudService,
+    {
+        crud::HttpCrudService(self)
+    }
+
     pub fn with_read_connection(mut self, read: DatabaseConnection) -> Self {
         let mut repo = SeaOrmCrudService::new(read, self.write.metadata.clone());
         repo.timestamp_deletes = self.write.timestamp_deletes;

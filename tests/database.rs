@@ -518,6 +518,14 @@ async fn native_crud_service_dispatch_preserves_tenant_and_projection() {
     assert_eq!(recovered, JsonValue::Null);
     assert_eq!(NativeCrudService::get_one(&service,
         prepare(CrudActions::ReadOne, Some("1"), 10)).await.unwrap()["id"], 1);
+
+    let http = service.into_http();
+    let row = NativeCrudService::get_one(&http,
+        prepare(CrudActions::ReadOne, Some("1"), 10)).await.unwrap();
+    assert_eq!(row["id"], 1);
+    assert!(row.get("external_id").is_none());
+    assert!(NativeCrudService::get_one(&http,
+        prepare(CrudActions::ReadOne, Some("1"), 20)).await.is_err());
 }
 
 #[tokio::test]
