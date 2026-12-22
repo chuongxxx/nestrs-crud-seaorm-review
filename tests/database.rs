@@ -539,6 +539,29 @@ async fn base_service_routes_reads_and_rolls_back_both_paths() {
     assert_eq!(base.get_read_repo().find_all().await.unwrap().len(), 1);
     let base = base.with_read_connection(database().await);
     assert!(base.get_read_repo().find_all().await.unwrap().is_empty());
+    let tenant = || Condition::all().add(record::Column::Tenant.eq(10));
+    assert_eq!(base.find_one_by(tenant()).await.unwrap(), None);
+    let tx = base.with_transaction(base.get_repo().db().begin().await.unwrap());
+    assert_eq!(tx.find_one_by(tenant()).await.unwrap(), Some(row.clone()));
+    tx.base_create_one(model(2, 10, "two", 2)).await.unwrap();
+    tx.base_create_one(model(3, 11, "other", 3)).await.unwrap();
+    let order = [(record::Column::Id, sea_orm::Order::Asc)];
+    let (page, total) = tx.find_and_count_by(tenant(), order, Some(1), 1).await.unwrap();
+    assert_eq!(total, 2);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].id, 2);
+    assert!(tx.find_and_count_by(tenant(), [], Some(-1), 0).await.is_err());
+    let patch = record::ActiveModel { qty: Set(4), ..Default::default() };
+    let updated = tx.update_by_returning(tenant(), patch).await;
+    if tx.get_repo().db().support_returning() {
+        let rows = updated.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.qty == 4 && row.tenant == 10));
+    } else {
+        assert!(matches!(updated, Err(SeaOrmCrudError::BadRequest(_))));
+        assert_eq!(tx.find_one_by(Condition::all().add(record::Column::Id.eq(1))).await.unwrap().unwrap().qty, 1);
+    }
+    tx.into_transaction().rollback().await.unwrap();
     let tx = base.with_transaction(base.get_repo().db().begin().await.unwrap());
     assert!(tx.soft_remove(&[row]).await.unwrap());
     assert_eq!(tx.get_read_repo().find_all().await.unwrap()[0].deleted_at, Some(1));
