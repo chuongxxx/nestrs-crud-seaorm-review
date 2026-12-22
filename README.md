@@ -63,3 +63,13 @@ let service = BaseCrudService::new(connection, metadata)
 
 Keep using SeaOrmCrudMetadata::with_soft_delete for fixed markers such as
 integer flags. The HTTP delete route still requires query.soft_delete to be enabled.
+
+### Typed domain stores
+
+`BaseCrudService::find_one_by` and `find_and_count_by` accept SeaORM
+conditions, with explicit tenant and visibility scopes. The latter
+counts before applying ordering, limit and offset. Both honor the read
+connection and transaction. `update_by_returning` returns all affected
+models from a single write statement. It rejects backends that do not
+support RETURNING before executing a write. These APIs accept trusted
+application conditions, not raw client filters.

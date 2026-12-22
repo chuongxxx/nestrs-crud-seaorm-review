@@ -1817,6 +1817,53 @@ where
         self.write.base_create_many(bulk).await
     }
 
+
+    /// Read with a typed domain condition. All tenant and visibility predicates
+    /// belong in the condition, including any soft-delete scope.
+    pub async fn find_one_by(&self, condition: Condition) -> SeaOrmCrudResult<Option<E::Model>> {
+        Ok(E::find().filter(condition).one(self.get_read_repo().db()).await?)
+    }
+
+    /// Count the same scoped set before applying the requested window.
+    pub async fn find_and_count_by(
+        &self,
+        condition: Condition,
+        order: impl IntoIterator<Item = (E::Column, sea_orm::Order)>,
+        limit: Option<i64>,
+        offset: i64,
+    ) -> SeaOrmCrudResult<(Vec<E::Model>, u64)> {
+        let window = |n| u64::try_from(n).map_err(|_| SeaOrmCrudError::BadRequest("Invalid pagination".into()));
+        let offset = window(offset)?;
+        let limit = limit.map(window).transpose()?;
+        let db = self.get_read_repo().db();
+        let mut query = E::find().filter(condition);
+        let total = query.clone().count(db).await?;
+        for (column, direction) in order {
+            query = query.order_by(column, direction);
+        }
+        if let Some(limit) = limit {
+            query = query.limit(limit);
+        }
+        if offset > 0 {
+            query = query.offset(offset);
+        }
+        Ok((query.all(db).await?, total))
+    }
+
+    /// Execute a scoped write in one statement on a RETURNING-capable backend.
+    /// Never follow a write with a lookup on a possibly stale read replica.
+    pub async fn update_by_returning(
+        &self,
+        condition: Condition,
+        dto: E::ActiveModel,
+    ) -> SeaOrmCrudResult<Vec<E::Model>> {
+        let db = self.get_repo().db();
+        if !db.support_returning() {
+            return Err(SeaOrmCrudError::BadRequest("UPDATE RETURNING is not supported".into()));
+        }
+        Ok(E::update_many().set(dto).filter(condition).exec_with_returning(db).await?)
+    }
+
     pub async fn update_by(&self, condition: Condition, dto: E::ActiveModel) -> SeaOrmCrudResult<bool> {
         self.write.update_by_condition(condition, dto).await
     }
