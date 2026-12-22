@@ -546,3 +546,69 @@ async fn base_service_routes_reads_and_rolls_back_both_paths() {
     tx.into_transaction().rollback().await.unwrap();
     assert_eq!(base.get_repo().find_all().await.unwrap()[0].deleted_at, None);
 }
+
+mod timestamp_record {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "timestamp_records")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i32,
+        pub tenant: i32,
+        pub deleted_at: Option<DateTimeWithTimeZone>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+#[tokio::test]
+async fn timestamp_soft_delete_is_per_operation_and_transactional() {
+    use sea_orm::{Condition, TransactionTrait};
+    use timestamp_record::{ActiveModel, Column, Entity};
+    let mut options_db = ConnectOptions::new("sqlite::memory:");
+    options_db.max_connections(1);
+    let db = Database::connect(options_db).await.unwrap();
+    let backend = db.get_database_backend();
+    db.execute(backend.build(&Schema::new(backend).create_table_from_entity(Entity)))
+        .await
+        .unwrap();
+    let service = crud_seaorm::BaseCrudService::<Entity>::new(
+        db.clone(),
+        SeaOrmCrudMetadata::from_entity("record", backend),
+    )
+    .with_soft_delete_timestamp(Column::DeletedAt)
+    .with_read_connection(db.clone());
+    let mut rows = Vec::new();
+    for id in 1..=3 {
+        rows.push(service.base_create_one(ActiveModel {
+            id: Set(id),
+            tenant: Set(10),
+            ..Default::default()
+        }).await.unwrap());
+    }
+    let tx = service.with_transaction(db.begin().await.unwrap());
+    assert!(tx.soft_remove(&rows[..2]).await.unwrap());
+    let first = tx.get_repo().find_one_by_condition(Condition::all().add(Column::Id.eq(1)))
+        .await.unwrap().unwrap().deleted_at.unwrap();
+    let second = tx.get_repo().find_one_by_condition(Condition::all().add(Column::Id.eq(2)))
+        .await.unwrap().unwrap().deleted_at.unwrap();
+    assert_eq!(first, second);
+    assert!(!tx.soft_delete(Condition::all().add(Column::Id.eq(1))).await.unwrap());
+    tx.into_transaction().rollback().await.unwrap();
+    assert!(service.get_read_repo().find_all().await.unwrap().iter().all(|row| row.deleted_at.is_none()));
+
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    let opts = options();
+    let req = |action| request(&opts, action, Some(3), &[], 10);
+    service.get_repo().delete_one(&req(CrudActions::DeleteOne)).await.unwrap();
+    let deleted = Entity::find_by_id(3).one(&db).await.unwrap().unwrap();
+    assert!(deleted.deleted_at.unwrap() > first);
+    assert!(matches!(service.get_one(&req(CrudActions::ReadOne)).await,
+        Err(SeaOrmCrudError::NotFound(_))));
+    let restored = service.get_repo().recover_one(&req(CrudActions::RecoverOne)).await.unwrap();
+    assert!(restored.deleted_at.is_none());
+    assert_eq!(service.get_one(&req(CrudActions::ReadOne)).await.unwrap().id, 3);
+}
