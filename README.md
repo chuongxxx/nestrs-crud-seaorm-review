@@ -48,3 +48,18 @@ The release workflow runs the same checks as pull requests. On the upstream
 yanked versions. For a new version it also verifies `cargo publish --locked
 --dry-run`. Configure crates.io Trusted Publishing for this repository,
 `release.yml`, and the GitHub environment `crates-io`. No long-lived token is required.
+
+### Timestamp soft deletion
+
+For an optional DateTimeWithTimeZone column, configure either service once.
+Each delete operation computes one UTC instant for all matching rows. A later
+operation uses a fresh instant. Recovery clears the marker. Transactions and
+read connections retain the configuration.
+
+~~~rust,ignore
+let service = BaseCrudService::new(connection, metadata)
+    .with_soft_delete_timestamp(record::Column::DeletedAt);
+~~~
+
+Keep using SeaOrmCrudMetadata::with_soft_delete for fixed markers such as
+integer flags. The HTTP delete route still requires query.soft_delete to be enabled.

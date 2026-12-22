@@ -344,6 +344,7 @@ where
 {
     db: C,
     metadata: SeaOrmCrudMetadata<E>,
+    timestamp_deletes: bool,
     sql_injection_regex: Vec<Regex>,
 }
 
@@ -360,6 +361,7 @@ where
         Self {
             db,
             metadata,
+            timestamp_deletes: false,
             sql_injection_regex: vec![
                 Regex::new(r"(?i)(%27)|(')|(--)|(%23)|(#)").expect("valid SQL injection regex"),
                 Regex::new(r"(?i)((%3D)|(=))[^\n]*((%27)|(')|(--)|(%3B)|(;))")
@@ -369,6 +371,15 @@ where
                 Regex::new(r"(?i)((%27)|('))union").expect("valid SQL injection regex"),
             ],
         }
+    }
+
+    /// Use the current UTC instant for each soft delete. The column must be a
+    /// nullable DateTimeWithTimeZone. Reads and recovery only need its typed null.
+    pub fn with_soft_delete_timestamp(mut self, column: E::Column) -> Self {
+        self.metadata.soft_delete_column = Some(column);
+        self.metadata.soft_delete_value = Some(None::<chrono::DateTime<chrono::FixedOffset>>.into());
+        self.timestamp_deletes = true;
+        self
     }
 
     pub fn db(&self) -> &C {
@@ -442,7 +453,7 @@ where
 
     /// Set the configured deletion marker without removing matching rows.
     pub async fn soft_delete(&self, condition: Condition) -> SeaOrmCrudResult<bool> {
-        let (column, marker) = self.soft_delete_config()?;
+        let (column, marker) = self.deletion_marker()?;
         let mut patch = E::ActiveModel::default();
         Self::set_column(&mut patch, column, marker)?;
         self.update_by_condition(Condition::all().add(condition).add(column.is_null()), patch).await
@@ -781,7 +792,7 @@ where
         let to_return = return_deleted.then(|| found.clone());
 
         if req.options.query.soft_delete {
-            let (column, value) = self.soft_delete_config()?;
+            let (column, value) = self.deletion_marker()?;
             let mut active = found.into_active_model();
             Self::set_column(&mut active, column, value)?;
             active.update(&transaction).await?;
@@ -1471,6 +1482,15 @@ where
             .map_err(|_| invalid_filter_value(&name))
     }
 
+    fn deletion_marker(&self) -> SeaOrmCrudResult<(E::Column, Value)> {
+        let (column, value) = self.soft_delete_config()?;
+        if self.timestamp_deletes {
+            let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+            return Ok((column, now.fixed_offset().into()));
+        }
+        Ok((column, value))
+    }
+
     fn soft_delete_config(&self) -> SeaOrmCrudResult<(E::Column, Value)> {
         self.metadata
             .soft_delete_column
@@ -1766,6 +1786,13 @@ where
         Self { write: SeaOrmCrudService::new(db, metadata), read: None }
     }
 
+    /// Configure a per-operation timestamp on the write and optional read repositories.
+    pub fn with_soft_delete_timestamp(mut self, column: E::Column) -> Self {
+        self.write = self.write.with_soft_delete_timestamp(column);
+        self.read = self.read.map(|repo| repo.with_soft_delete_timestamp(column));
+        self
+    }
+
     pub fn get_repo(&self) -> &SeaOrmCrudService<E, C> {
         &self.write
     }
@@ -1816,12 +1843,16 @@ where
     E::PrimaryKey: PrimaryKeyToColumn<Column = E::Column> + Iterable,
 {
     pub fn with_read_connection(mut self, read: DatabaseConnection) -> Self {
-        self.read = Some(SeaOrmCrudService::new(read, self.write.metadata.clone()));
+        let mut repo = SeaOrmCrudService::new(read, self.write.metadata.clone());
+        repo.timestamp_deletes = self.write.timestamp_deletes;
+        self.read = Some(repo);
         self
     }
 
     pub fn with_transaction(&self, tx: DatabaseTransaction) -> BaseCrudService<E, DatabaseTransaction> {
-        BaseCrudService::new(tx, self.write.metadata.clone())
+        let mut service = BaseCrudService::new(tx, self.write.metadata.clone());
+        service.write.timestamp_deletes = self.write.timestamp_deletes;
+        service
     }
 }
 
